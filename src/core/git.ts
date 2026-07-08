@@ -1,0 +1,124 @@
+import spawnCross from "cross-spawn";
+import { existsSync, unlinkSync } from "node:fs";
+import { join, relative, isAbsolute } from "node:path";
+import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
+
+interface GitResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function runGit(dir: string, args: string[], extraEnv?: NodeJS.ProcessEnv): GitResult {
+  const res = spawnCross.sync("git", ["-C", dir, ...args], {
+    env: { ...process.env, ...extraEnv },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  return {
+    status: res.status,
+    stdout: (res.stdout ?? "").toString(),
+    stderr: (res.stderr ?? "").toString(),
+  };
+}
+
+export function isGitRepo(dir: string): boolean {
+  const res = runGit(dir, ["rev-parse", "--is-inside-work-tree"]);
+  return res.status === 0 && res.stdout.trim() === "true";
+}
+
+export function ensureRepo(dir: string): void {
+  if (isGitRepo(dir)) return;
+  const res = runGit(dir, ["init"]);
+  if (res.status !== 0) {
+    throw new Error(`git init failed in ${dir}: ${res.stderr}`);
+  }
+}
+
+function currentHead(dir: string): string | null {
+  const res = runGit(dir, ["rev-parse", "HEAD"]);
+  if (res.status !== 0) return null;
+  return res.stdout.trim();
+}
+
+export interface Snapshot {
+  commit: string;
+  ref: string;
+}
+
+/**
+ * Snapshots the full working tree (tracked + untracked, respecting .gitignore)
+ * into a dangling commit via a throwaway index, without touching the user's
+ * real index, HEAD, or branch.
+ */
+export function snapshot(dir: string, label: string): Snapshot {
+  const indexFile = join(tmpdir(), `opencode-delegate-index-${randomBytes(8).toString("hex")}`);
+  const env = { GIT_INDEX_FILE: indexFile };
+  try {
+    const add = runGit(dir, ["add", "-A"], env);
+    if (add.status !== 0) throw new Error(`git add failed: ${add.stderr}`);
+
+    const writeTree = runGit(dir, ["write-tree"], env);
+    if (writeTree.status !== 0) throw new Error(`git write-tree failed: ${writeTree.stderr}`);
+    const tree = writeTree.stdout.trim();
+
+    const parent = currentHead(dir);
+    const commitArgs = ["commit-tree", tree, "-m", label];
+    if (parent) commitArgs.push("-p", parent);
+    const commitTree = runGit(dir, commitArgs, env);
+    if (commitTree.status !== 0) throw new Error(`git commit-tree failed: ${commitTree.stderr}`);
+    const commit = commitTree.stdout.trim();
+
+    const ref = `refs/opencode-delegate/${label}-${Date.now()}-${randomBytes(3).toString("hex")}`;
+    const updateRef = runGit(dir, ["update-ref", ref, commit]);
+    if (updateRef.status !== 0) throw new Error(`git update-ref failed: ${updateRef.stderr}`);
+
+    return { commit, ref };
+  } finally {
+    if (existsSync(indexFile)) unlinkSync(indexFile);
+  }
+}
+
+export function diffText(dir: string, fromCommit: string, toCommit: string): string {
+  const res = runGit(dir, ["diff", fromCommit, toCommit]);
+  return res.stdout;
+}
+
+export interface ChangedFile {
+  status: string;
+  path: string;
+}
+
+export function diffNameStatus(dir: string, fromCommit: string, toCommit: string): ChangedFile[] {
+  const res = runGit(dir, ["diff", "--name-status", fromCommit, toCommit]);
+  return res.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [status, ...rest] = line.split("\t");
+      return { status: status ?? "?", path: rest.join("\t") };
+    });
+}
+
+/**
+ * Restores tracked file contents to the checkpoint snapshot and deletes any
+ * files that were newly added since the checkpoint. Rejects paths that would
+ * escape `dir`.
+ */
+export function revertToSnapshot(dir: string, checkpointCommit: string, currentCommit: string): void {
+  const checkout = runGit(dir, ["checkout", checkpointCommit, "--", "."]);
+  if (checkout.status !== 0) {
+    throw new Error(`git checkout failed during revert: ${checkout.stderr}`);
+  }
+
+  const changed = diffNameStatus(dir, checkpointCommit, currentCommit);
+  for (const entry of changed) {
+    if (entry.status !== "A") continue;
+    const abs = join(dir, entry.path);
+    const rel = relative(dir, abs);
+    if (rel.startsWith("..") || isAbsolute(rel)) continue;
+    if (existsSync(abs)) unlinkSync(abs);
+  }
+}
