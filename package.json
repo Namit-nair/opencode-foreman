@@ -1,18 +1,38 @@
 {
-  "name": "opencode-delegate",
+  "name": "opencode-foreman",
   "version": "0.1.0",
-  "description": "Lets Claude plan and validate coding tasks while OpenCode CLI (driven by a free model) does the implementation.",
+  "description": "Let Claude plan and validate coding tasks while OpenCode CLI, driven by a free model, does the implementation. CLI + MCP server.",
   "type": "module",
+  "license": "MIT",
+  "author": "Namit Nair",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Namit-nair/opencode-foreman.git"
+  },
+  "homepage": "https://github.com/Namit-nair/opencode-foreman#readme",
+  "bugs": {
+    "url": "https://github.com/Namit-nair/opencode-foreman/issues"
+  },
+  "keywords": [
+    "opencode",
+    "claude",
+    "claude-code",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "openrouter",
+    "delegate"
+  ],
   "bin": {
-    "opencode-delegate": "dist/cli.js",
-    "opencode-delegate-mcp": "dist/mcp.js"
+    "opencode-foreman": "dist/cli.js",
+    "opencode-foreman-mcp": "dist/mcp.js"
   },
   "files": [
-    "dist",
-    "opencode.deny.json"
+    "dist"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev:cli": "tsx src/cli.ts",
     "dev:mcp": "tsx src/mcp.ts"
   },
