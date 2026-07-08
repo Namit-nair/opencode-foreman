@@ -93,10 +93,15 @@ export interface DelegateBundle {
   ok: boolean;
   summary: string | null;
   changedFiles: string[];
+  diffStats: DiffStats;
   verify: VerifyResult | null;
   diffTruncated: string;
   diffFullHandle: string | null;
   attempt: number;
+  model: string | null;
+  agent: string | null;
+  tokens: TokenUsage | null;
+  cost: number | null;
   stopReason:
     | "verify_passed"
     | "no_verify_ran"
@@ -108,8 +113,6 @@ export interface DelegateBundle {
     | "needs_model_choice"
     | "denied_dir"
     | null;
-  model: string | null;
-  agent: string | null;
   warnings: string[];
 }
 
@@ -117,11 +120,28 @@ export interface DelegateConfig {
   timeoutMs: number;
   noOutputTimeoutMs: number;
   maxAttempts: number;
+  maxModelFallbacks: number;
   diffTruncateLines: number;
   verify?: string;
   denyList: string[];
   allowedRoot?: string;
   defaultAgent: string;
+  /** Reasoning effort passed to OpenCode's --variant, applied unless a call/session overrides it. */
+  defaultVariant: string;
   pure: boolean;
   preferredModels: string[];
+}
+
+export interface TokenUsage {
+  total: number;
+  input: number;
+  output: number;
+  reasoning: number;
+  cache: { write: number; read: number };
+}
+
+export interface DiffStats {
+  filesChanged: number;
+  additions: number;
+  deletions: number;
 }

@@ -74,7 +74,10 @@ export class EventStreamParser {
       if (typeof output === "string") summary = output.slice(0, 200);
       this.toolCalls.push({ tool, status, summary });
 
-      if (WRITE_LIKE_TOOLS.has(tool) || status === "completed") {
+      // A file is "changed" only when a write-like tool actually completed; the old `||` recorded
+      // every completed read/grep/glob as a change too. (Advisory only — the bundle's authoritative
+      // changed-file list comes from git diff, not this set — but keep it honest.)
+      if (WRITE_LIKE_TOOLS.has(tool) && status === "completed") {
         const filePath = extractFilePath(part);
         if (filePath) this.changedFiles.add(filePath);
       }

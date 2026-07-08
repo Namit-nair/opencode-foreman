@@ -53,7 +53,7 @@ export interface Snapshot {
  * real index, HEAD, or branch.
  */
 export function snapshot(dir: string, label: string): Snapshot {
-  const indexFile = join(tmpdir(), `opencode-delegate-index-${randomBytes(8).toString("hex")}`);
+  const indexFile = join(tmpdir(), `opencode-foreman-index-${randomBytes(8).toString("hex")}`);
   const env = { GIT_INDEX_FILE: indexFile };
   try {
     const add = runGit(dir, ["add", "-A"], env);
@@ -70,7 +70,7 @@ export function snapshot(dir: string, label: string): Snapshot {
     if (commitTree.status !== 0) throw new Error(`git commit-tree failed: ${commitTree.stderr}`);
     const commit = commitTree.stdout.trim();
 
-    const ref = `refs/opencode-delegate/${label}-${Date.now()}-${randomBytes(3).toString("hex")}`;
+    const ref = `refs/opencode-foreman/${label}-${Date.now()}-${randomBytes(3).toString("hex")}`;
     const updateRef = runGit(dir, ["update-ref", ref, commit]);
     if (updateRef.status !== 0) throw new Error(`git update-ref failed: ${updateRef.stderr}`);
 
@@ -100,6 +100,24 @@ export function diffNameStatus(dir: string, fromCommit: string, toCommit: string
       const [status, ...rest] = line.split("\t");
       return { status: status ?? "?", path: rest.join("\t") };
     });
+}
+
+/** Objective +/- line counts per file, independent of anything the agent claims about its own work. */
+export function diffNumstat(dir: string, fromCommit: string, toCommit: string): { filesChanged: number; additions: number; deletions: number } {
+  const res = runGit(dir, ["diff", "--numstat", fromCommit, toCommit]);
+  const lines = res.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  let additions = 0;
+  let deletions = 0;
+  for (const line of lines) {
+    const [add, del] = line.split("\t");
+    // binary files report "-" instead of a number; treat as 0 rather than NaN
+    additions += Number.parseInt(add ?? "0", 10) || 0;
+    deletions += Number.parseInt(del ?? "0", 10) || 0;
+  }
+  return { filesChanged: lines.length, additions, deletions };
 }
 
 /**

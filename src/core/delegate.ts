@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkDirAllowed, ensureGuardrails } from "./guardrails.js";
-import { ensureRepo, snapshot, diffText, diffNameStatus, revertToSnapshot, type Snapshot } from "./git.js";
+import { ensureRepo, snapshot, diffText, diffNameStatus, diffNumstat, revertToSnapshot, type Snapshot } from "./git.js";
 import { runOpenCode } from "./runner.js";
 import { runVerify } from "./verify.js";
 import { buildBundle } from "./bundle.js";
-import { getSessionDefaults, listFreeModels } from "./models.js";
+import { getSessionDefaults, listFreeModels, buildFallbackChain } from "./models.js";
 import type { DelegateConfig, DelegateBundle } from "./types.js";
 
 const VERIFY_TAIL_LINES = 60;
@@ -21,6 +21,8 @@ export interface DelegateTaskInput {
   title?: string;
   /** >1 enables an internal auto-retry loop; default (1) is Claude-driven: one run, one bundle. */
   maxAttempts?: number;
+  /** Supporting background (file paths, snippets, constraints) appended to the task — not method. */
+  context?: string;
 }
 
 export interface DelegateContinueInput {
@@ -40,7 +42,7 @@ interface CheckpointRecord {
 type CheckpointStore = Record<string, CheckpointRecord>;
 
 function checkpointsPath(dir: string): string {
-  return join(dir, ".opencode-delegate", "checkpoints.json");
+  return join(dir, ".opencode-foreman", "checkpoints.json");
 }
 
 export function loadCheckpoints(dir: string): CheckpointStore {
@@ -54,7 +56,7 @@ export function loadCheckpoints(dir: string): CheckpointStore {
 }
 
 function saveCheckpoints(dir: string, store: CheckpointStore): void {
-  const d = join(dir, ".opencode-delegate");
+  const d = join(dir, ".opencode-foreman");
   if (!existsSync(d)) mkdirSync(d, { recursive: true });
   writeFileSync(checkpointsPath(dir), JSON.stringify(store, null, 2), "utf8");
 }
@@ -70,41 +72,59 @@ function hashDiff(diff: string): string {
   return createHash("sha256").update(diff).digest("hex");
 }
 
+/**
+ * Folds optional supporting context into the task message. The framing is deliberately
+ * non-invasive: the context is background the worker MAY draw on, and how it implements is
+ * explicitly left as its call — Claude sets the "what", OpenCode owns the "how".
+ */
+function composeMessage(task: string, context?: string): string {
+  if (!context || context.trim().length === 0) return task;
+  return `${task}\n\n--- Supporting context (background you can draw on; how you use it, and how you implement, is your call) ---\n${context.trim()}`;
+}
+
+const EMPTY_DIFF_STATS = { filesChanged: 0, additions: 0, deletions: 0 };
+
 function deniedBundle(reason: string): DelegateBundle {
   return {
     sessionId: null,
     ok: false,
     summary: null,
     changedFiles: [],
+    diffStats: EMPTY_DIFF_STATS,
     verify: null,
     diffTruncated: "",
     diffFullHandle: null,
     attempt: 0,
-    stopReason: "denied_dir",
     model: null,
     agent: null,
+    tokens: null,
+    cost: null,
+    stopReason: "denied_dir",
     warnings: [reason],
   };
 }
 
-function needsModelChoiceBundle(): DelegateBundle {
-  const options = listFreeModels().map((m) => m.id);
+function needsModelChoiceBundle(config: DelegateConfig): DelegateBundle {
+  const options = [...config.preferredModels, ...listFreeModels().map((m) => m.id).filter((id) => !config.preferredModels.includes(id))];
   const msg =
     options.length > 0
-      ? `No model selected for this session. Call set_session_defaults with one of: ${options.join(", ")} (or pass "model" explicitly), then retry.`
+      ? `No model selected for this session. Call set_session_defaults with one of: ${options.join(", ")} (or pass "model" explicitly), then retry. "${options[0]}" is the recommended default.`
       : `No model selected and no free models were discovered (is OpenCode installed and reachable?). Pass "model" explicitly.`;
   return {
     sessionId: null,
     ok: false,
     summary: msg,
     changedFiles: [],
+    diffStats: EMPTY_DIFF_STATS,
     verify: null,
     diffTruncated: "",
     diffFullHandle: null,
     attempt: 0,
-    stopReason: "needs_model_choice",
     model: null,
     agent: null,
+    tokens: null,
+    cost: null,
+    stopReason: "needs_model_choice",
     warnings: [],
   };
 }
@@ -124,7 +144,8 @@ function resolveTarget(
   const model = overrides.model ?? defaults.model;
   if (!model) return null;
   const agent = overrides.agent ?? defaults.agent ?? config.defaultAgent;
-  const variant = overrides.variant ?? defaults.variant;
+  // Reasoning effort precedence: explicit per-call > session default > config default ("high").
+  const variant = overrides.variant ?? defaults.variant ?? config.defaultVariant;
   return { model, agent, variant };
 }
 
@@ -165,6 +186,7 @@ async function runOnce(params: {
 
   const changedFiles = diffNameStatus(dir, before.commit, after.commit);
   const fullDiff = diffText(dir, before.commit, after.commit);
+  const diffStats = diffNumstat(dir, before.commit, after.commit);
   const verifyResult = await runVerify(dir, verify ?? config.verify, config.timeoutMs, VERIFY_TAIL_LINES);
 
   let stopReason: DelegateBundle["stopReason"] = null;
@@ -177,6 +199,7 @@ async function runOnce(params: {
     runResult: { ...runResult, sessionId: effectiveSessionId },
     verify: verifyResult,
     changedFiles,
+    diffStats,
     fullDiff,
     attempt,
     model: target.model,
@@ -187,52 +210,91 @@ async function runOnce(params: {
   });
 }
 
+/**
+ * Model-hang resilience: a timed-out/hung run is treated as an infrastructure failure, not a
+ * "the code is wrong" signal, so it's routed around automatically (bounded by
+ * config.maxModelFallbacks) regardless of maxAttempts — the caller shouldn't have to notice or
+ * manually retry a free model that stopped responding. Verify-failure retries (maxAttempts) are
+ * a separate, opt-in mechanism gated on the *same* model/session. Only delegateTask gets this
+ * loop: delegateContinue is an explicit, single Claude-driven follow-up call where the caller can
+ * already pass a different `model` itself if a previous continue call hung.
+ */
 export async function delegateTask(input: DelegateTaskInput, config: DelegateConfig): Promise<DelegateBundle> {
   const dirCheck = checkDirAllowed(input.dir, config.allowedRoot);
   if (!dirCheck.ok) return deniedBundle(dirCheck.reason ?? "directory not allowed");
 
   const target = resolveTarget(input.dir, config, input);
-  if (!target) return needsModelChoiceBundle();
+  if (!target) return needsModelChoiceBundle(config);
 
-  const maxAttempts = input.maxAttempts && input.maxAttempts > 1 ? input.maxAttempts : 1;
+  // Consult config.maxAttempts (default 3) when the caller doesn't pass one, so the auto-retry loop
+  // actually gives the model room to iterate by default — a config value set here was previously dead.
+  // A caller can still pass maxAttempts: 1 to force a single Claude-driven run.
+  const requestedAttempts = input.maxAttempts ?? config.maxAttempts;
+  const maxAttempts = requestedAttempts > 1 ? requestedAttempts : 1;
+  const modelChain = buildFallbackChain(target.model, config.preferredModels).slice(
+    0,
+    1 + Math.max(0, config.maxModelFallbacks),
+  );
+  const taskMessage = composeMessage(input.task, input.context);
 
+  let modelIndex = 0;
+  let attempt = 1;
   let bundle = await runOnce({
     dir: input.dir,
     config,
-    message: input.task,
-    target,
+    message: taskMessage,
+    target: { ...target, model: modelChain[0]! },
     title: input.title,
     verify: input.verify,
-    attempt: 1,
+    attempt,
   });
+  let diffHashes: string[] = bundle.stopReason === null ? [hashDiff(bundle.diffTruncated)] : [];
 
-  if (maxAttempts === 1) return bundle;
-
-  const diffHashes: string[] = [hashDiff(bundle.diffTruncated)];
-  let attempt = 1;
-  while (bundle.stopReason === null && attempt < maxAttempts) {
-    attempt += 1;
-    const correction = `The previous attempt did not pass verification. Verify output:\n${bundle.verify?.outputTail ?? "(no verify output)"}\nPlease fix the issue and try again.`;
-    bundle = await runOnce({
-      dir: input.dir,
-      config,
-      message: correction,
-      target,
-      sessionId: bundle.sessionId ?? undefined,
-      verify: input.verify,
-      attempt,
-    });
-
-    const hash = hashDiff(bundle.diffTruncated);
-    if (bundle.stopReason === null) {
-      if (diffHashes[diffHashes.length - 1] === hash) {
-        bundle = { ...bundle, stopReason: "no_progress" };
-      } else if (diffHashes.length >= 2 && diffHashes[diffHashes.length - 2] === hash) {
-        bundle = { ...bundle, stopReason: "oscillation" };
-      }
+  for (;;) {
+    if (bundle.stopReason === "timeout" && modelIndex + 1 < modelChain.length) {
+      modelIndex += 1;
+      attempt += 1;
+      bundle = await runOnce({
+        dir: input.dir,
+        config,
+        message: taskMessage,
+        target: { ...target, model: modelChain[modelIndex]! },
+        title: input.title,
+        verify: input.verify,
+        attempt,
+      });
+      diffHashes = bundle.stopReason === null ? [hashDiff(bundle.diffTruncated)] : [];
+      continue;
     }
-    diffHashes.push(hash);
+
+    if (bundle.stopReason === null && attempt < maxAttempts) {
+      attempt += 1;
+      const correction = `The previous attempt did not pass verification. Verify output:\n${bundle.verify?.outputTail ?? "(no verify output)"}\nPlease fix the issue and try again.`;
+      bundle = await runOnce({
+        dir: input.dir,
+        config,
+        message: correction,
+        target: { ...target, model: modelChain[modelIndex]! },
+        sessionId: bundle.sessionId ?? undefined,
+        verify: input.verify,
+        attempt,
+      });
+
+      const hash = hashDiff(bundle.diffTruncated);
+      if (bundle.stopReason === null) {
+        if (diffHashes[diffHashes.length - 1] === hash) {
+          bundle = { ...bundle, stopReason: "no_progress" };
+        } else if (diffHashes.length >= 2 && diffHashes[diffHashes.length - 2] === hash) {
+          bundle = { ...bundle, stopReason: "oscillation" };
+        }
+      }
+      diffHashes.push(hash);
+      continue;
+    }
+
+    break;
   }
+
   if (bundle.stopReason === null && attempt >= maxAttempts) {
     bundle = { ...bundle, stopReason: "max_attempts" };
   }
@@ -244,7 +306,7 @@ export async function delegateContinue(input: DelegateContinueInput, config: Del
   if (!dirCheck.ok) return deniedBundle(dirCheck.reason ?? "directory not allowed");
 
   const target = resolveTarget(input.dir, config, input);
-  if (!target) return needsModelChoiceBundle();
+  if (!target) return needsModelChoiceBundle(config);
 
   return runOnce({
     dir: input.dir,

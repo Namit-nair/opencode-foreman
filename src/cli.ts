@@ -10,7 +10,7 @@ function printJson(value: unknown): void {
 }
 
 const program = new Command();
-program.name("opencode-delegate").description(
+program.name("opencode-foreman").description(
   "Lets Claude plan and validate coding tasks while OpenCode CLI (driven by a free model) does the implementation.",
 );
 
@@ -20,6 +20,7 @@ program
   .argument("<task...>", "task description")
   .option("--dir <dir>", "target directory", process.cwd())
   .option("--verify <cmd>", "verification command (e.g. \"npm test\")")
+  .option("--context <text>", "supporting background for the worker (file paths, snippets, constraints)")
   .option("--model <id>", "model id, e.g. opencode/deepseek-v4-flash-free")
   .option("--agent <name>", "agent to use (default: build)")
   .option("--variant <effort>", "reasoning effort, e.g. minimal/high/max")
@@ -32,6 +33,7 @@ program
       {
         task: taskParts.join(" "),
         dir,
+        context: opts.context,
         verify: opts.verify,
         model: opts.model,
         agent: opts.agent,

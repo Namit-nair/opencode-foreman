@@ -1,17 +1,33 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { scrubSecrets } from "./guardrails.js";
 import type { ChangedFile } from "./git.js";
-import type { DelegateBundle, ParsedRunResult, VerifyResult } from "./types.js";
+import type { DelegateBundle, DiffStats, ParsedRunResult, TokenUsage, VerifyResult } from "./types.js";
 
 const WRITE_LIKE_TOOLS = new Set(["write", "edit", "patch", "multiedit"]);
+
+const TAMPER_FILENAMES = new Set([
+  "package.json",
+  "package-lock.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "makefile",
+  ".bashrc",
+  ".bash_profile",
+  ".profile",
+  ".zshrc",
+]);
 
 export interface BuildBundleInput {
   dir: string;
   runResult: ParsedRunResult;
   verify: VerifyResult;
   changedFiles: ChangedFile[];
+  diffStats: DiffStats;
   fullDiff: string;
   attempt: number;
   model: string | null;
@@ -22,7 +38,7 @@ export interface BuildBundleInput {
 }
 
 function writeFullDiff(dir: string, diff: string): string {
-  const diffsDir = join(dir, ".opencode-delegate", "diffs");
+  const diffsDir = join(dir, ".opencode-foreman", "diffs");
   if (!existsSync(diffsDir)) mkdirSync(diffsDir, { recursive: true });
   const file = join(diffsDir, `${Date.now()}-${randomBytes(4).toString("hex")}.diff`);
   writeFileSync(file, diff, "utf8");
@@ -36,8 +52,37 @@ function truncate(diff: string, maxLines: number): string {
   return `${lines.slice(0, maxLines).join("\n")}\n... (${omitted} more lines omitted; use fetch_full_diff for the rest)`;
 }
 
+function aggregateUsage(raw: ParsedRunResult["raw"]): { tokens: TokenUsage | null; cost: number | null } {
+  let total = 0;
+  let input = 0;
+  let output = 0;
+  let reasoning = 0;
+  let cacheWrite = 0;
+  let cacheRead = 0;
+  let cost = 0;
+  let found = false;
+  for (const event of raw) {
+    const t = event.part?.tokens;
+    if (t) {
+      found = true;
+      total += t.total ?? 0;
+      input += t.input ?? 0;
+      output += t.output ?? 0;
+      reasoning += t.reasoning ?? 0;
+      cacheWrite += t.cache?.write ?? 0;
+      cacheRead += t.cache?.read ?? 0;
+    }
+    if (typeof event.part?.cost === "number") {
+      found = true;
+      cost += event.part.cost;
+    }
+  }
+  if (!found) return { tokens: null, cost: null };
+  return { tokens: { total, input, output, reasoning, cache: { write: cacheWrite, read: cacheRead } }, cost };
+}
+
 export function buildBundle(input: BuildBundleInput): DelegateBundle {
-  const { runResult, verify, changedFiles, attempt, model, agent, stopReason, diffTruncateLines } = input;
+  const { runResult, verify, changedFiles, diffStats, attempt, model, agent, stopReason, diffTruncateLines } = input;
 
   const warnings: string[] = [];
   if (runResult.timedOut) warnings.push(`run timed out and was killed`);
@@ -53,6 +98,13 @@ export function buildBundle(input: BuildBundleInput): DelegateBundle {
   }
   if (verify.timedOut) warnings.push("verify command timed out");
 
+  const tamperedFiles = changedFiles.filter((f) => TAMPER_FILENAMES.has(basename(f.path).toLowerCase()));
+  if (tamperedFiles.length > 0) {
+    warnings.push(
+      `run modified tooling/config file(s) that verify executes via shell (${tamperedFiles.map((f) => f.path).join(", ")}) — the verify result may not be fully trustworthy if these were tampered with; review the diff for these files`,
+    );
+  }
+
   const scrubbedSummary = runResult.finalText ? scrubSecrets(runResult.finalText, input.knownSecrets) : null;
   const scrubbedDiff = scrubSecrets(input.fullDiff, input.knownSecrets);
   const scrubbedVerifyTail = scrubSecrets(verify.outputTail, input.knownSecrets);
@@ -64,18 +116,23 @@ export function buildBundle(input: BuildBundleInput): DelegateBundle {
     !runResult.noOutputTimedOut &&
     (verify.ran ? verify.exitCode === 0 : true);
 
+  const { tokens, cost } = aggregateUsage(runResult.raw);
+
   return {
     sessionId: runResult.sessionId,
     ok,
     summary: scrubbedSummary,
     changedFiles: changedFiles.map((f) => `${f.status} ${f.path}`),
+    diffStats,
     verify: { ...verify, outputTail: scrubbedVerifyTail },
     diffTruncated: truncate(scrubbedDiff, diffTruncateLines),
     diffFullHandle,
     attempt,
-    stopReason,
     model,
     agent,
+    tokens,
+    cost,
+    stopReason,
     warnings,
   };
 }

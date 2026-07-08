@@ -8,6 +8,10 @@ export interface RunnerOptions extends RunTarget {
 }
 
 export function buildRunArgs(opts: RunnerOptions): string[] {
+  // --auto is unconditional, not a caller option: OpenCode has no non-interactive mode that
+  // doesn't require explicit permission-granting, and with no TTY attached an unanswered
+  // permission prompt would just hang forever (the same class of problem as the stdin hang
+  // below). Guardrails (deny list, doom_loop, external_directory) hold even under --auto.
   const args: string[] = ["run", opts.message, "--format", "json", "--auto"];
   if (opts.pure) args.push("--pure");
   if (opts.model) args.push("--model", opts.model);

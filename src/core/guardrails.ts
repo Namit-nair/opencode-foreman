@@ -63,6 +63,16 @@ function normalizeBashRules(existing: OpenCodeJson["permission"]): PermissionRul
  * are appended after any pre-existing rules so they win under OpenCode's
  * "last matching rule wins" semantics; --auto only auto-approves "ask", so
  * these "deny" entries hold even under --auto.
+ *
+ * Guardrail philosophy — like a real foreman: enforce SITE SAFETY, don't dictate
+ * METHOD. So the dangerous-command deny-list and directory confinement
+ * (external_directory) are hard limits, but doom_loop defaults to "allow" — the
+ * worker is trusted to iterate its own way (retry, backtrack, try a different
+ * approach) without OpenCode hard-stopping it mid-process. Runaway iteration is
+ * still bounded from the outside by our wall-clock timeout, no-output watchdog,
+ * and the cross-attempt no-progress/oscillation detection — non-invasive control,
+ * not micromanagement. (A pre-existing doom_loop value in the user's config is
+ * respected.)
  */
 export function ensureGuardrails(dir: string, denyBashPatterns: string[]): void {
   const path = join(dir, "opencode.json");
@@ -84,7 +94,8 @@ export function ensureGuardrails(dir: string, denyBashPatterns: string[]): void 
   config.permission = {
     ...existingPermission,
     bash: bashRules,
-    doom_loop: existingPermission?.doom_loop ?? "deny",
+    // Method, not safety: let the worker iterate freely; our outer bounds catch true runaways.
+    doom_loop: existingPermission?.doom_loop ?? "allow",
     external_directory: existingPermission?.external_directory === "allow"
       ? existingPermission.external_directory
       : "deny",

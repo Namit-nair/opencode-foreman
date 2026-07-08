@@ -27,6 +27,19 @@ export function listFreeModels(): ModelInfo[] {
   return listModels().filter((m) => m.free);
 }
 
+/**
+ * Ordered, deduped list of models to try: the resolved primary model first, then configured
+ * preferences, then whatever other free models are currently discovered — so a hung/rate-limited
+ * model can be transparently routed around instead of just failing the whole delegation. Capped
+ * by the caller (config.maxModelFallbacks) since discovery can return many models.
+ */
+export function buildFallbackChain(primary: string, preferredModels: string[]): string[] {
+  const chain = [primary];
+  for (const m of preferredModels) if (!chain.includes(m)) chain.push(m);
+  for (const m of listFreeModels().map((m) => m.id)) if (!chain.includes(m)) chain.push(m);
+  return chain;
+}
+
 // opencode's own internal-use agents (context compaction, session summaries/titles) — not
 // meaningful choices for a delegated coding task, so excluded from what we surface.
 const INTERNAL_AGENTS = new Set(["compaction", "summary", "title"]);
@@ -49,7 +62,7 @@ export function listAgents(): AgentInfo[] {
 const inMemoryDefaults = new Map<string, SessionDefaults>();
 
 function stateFile(scopeDir: string): string {
-  return join(scopeDir, ".opencode-delegate", "session.json");
+  return join(scopeDir, ".opencode-foreman", "session.json");
 }
 
 function readPersisted(scopeDir: string): SessionDefaults | null {
@@ -63,7 +76,7 @@ function readPersisted(scopeDir: string): SessionDefaults | null {
 }
 
 function persist(scopeDir: string, defaults: SessionDefaults): void {
-  const dir = join(scopeDir, ".opencode-delegate");
+  const dir = join(scopeDir, ".opencode-foreman");
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   writeFileSync(stateFile(scopeDir), JSON.stringify(defaults, null, 2), "utf8");
 }
