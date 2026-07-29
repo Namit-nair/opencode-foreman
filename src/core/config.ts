@@ -41,6 +41,11 @@ const DEFAULT_CONFIG: DelegateConfig = {
   noOutputTimeoutMs: 5 * 60 * 1000,
   maxAttempts: 3,
   maxModelFallbacks: 2,
+  // Retries multiply spend: maxAttempts x maxModelFallbacks is up to 6 runs of a high-reasoning
+  // model on one task. Free models report zero cost, so the token ceiling is the one that actually
+  // bites there; the USD ceiling matters once a paid openrouter/* model is in the fallback chain.
+  maxCostUsd: 0,
+  maxTokensPerTask: 0,
   diffTruncateLines: 200,
   // The whole point of the tool is that results are checked against something real. A caller who
   // forgets `verify` otherwise gets an unverified "done" — so fall back to the project's own test

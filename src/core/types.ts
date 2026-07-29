@@ -105,6 +105,8 @@ export interface DelegateBundle {
   agent: string | null;
   tokens: TokenUsage | null;
   cost: number | null;
+  /** Cumulative tokens/cost across every attempt in this delegation, not just the final one. */
+  spend: { tokens: number; cost: number; attempts: number };
   stopReason:
     | "verify_passed"
     | "no_verify_ran"
@@ -112,6 +114,7 @@ export interface DelegateBundle {
     | "no_progress"
     | "oscillation"
     | "timeout"
+    | "budget_exceeded"
     | "model_error"
     | "needs_model_choice"
     | "denied_dir"
@@ -124,6 +127,10 @@ export interface DelegateConfig {
   noOutputTimeoutMs: number;
   maxAttempts: number;
   maxModelFallbacks: number;
+  /** Stop retrying once a single delegation has cumulatively cost this much (USD). 0 disables. */
+  maxCostUsd: number;
+  /** Stop retrying once a single delegation has cumulatively used this many tokens. 0 disables. */
+  maxTokensPerTask: number;
   diffTruncateLines: number;
   verify?: string;
   /** When no verify command is supplied, infer one from the project layout (test/build only). */

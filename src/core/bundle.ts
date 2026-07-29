@@ -139,6 +139,7 @@ export function buildBundle(input: BuildBundleInput): DelegateBundle {
     agent,
     tokens,
     cost,
+    spend: { tokens: tokens?.total ?? 0, cost: cost ?? 0, attempts: attempt },
     stopReason,
     warnings,
   };

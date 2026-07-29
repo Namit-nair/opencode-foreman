@@ -116,6 +116,7 @@ function deniedBundle(reason: string): DelegateBundle {
     agent: null,
     tokens: null,
     cost: null,
+    spend: { tokens: 0, cost: 0, attempts: 0 },
     stopReason: "denied_dir",
     warnings: [reason],
   };
@@ -142,8 +143,39 @@ function needsModelChoiceBundle(config: DelegateConfig): DelegateBundle {
     agent: null,
     tokens: null,
     cost: null,
+    spend: { tokens: 0, cost: 0, attempts: 0 },
     stopReason: "needs_model_choice",
     warnings: [],
+  };
+}
+
+interface Spend {
+  tokens: number;
+  cost: number;
+  attempts: number;
+}
+
+/**
+ * Retries are the expensive part: maxAttempts and maxModelFallbacks compound, so one delegation can
+ * legitimately fan out to several full runs of a high-reasoning model. These ceilings bound the
+ * whole delegation rather than any single run, and are checked *before* spending another attempt so
+ * the limit is a limit rather than a post-mortem. Work already completed is always returned.
+ */
+function budgetExceeded(spend: Spend, config: DelegateConfig): string | null {
+  if (config.maxCostUsd > 0 && spend.cost >= config.maxCostUsd) {
+    return `delegation stopped: cumulative cost $${spend.cost.toFixed(4)} reached the maxCostUsd limit of $${config.maxCostUsd}`;
+  }
+  if (config.maxTokensPerTask > 0 && spend.tokens >= config.maxTokensPerTask) {
+    return `delegation stopped: cumulative ${spend.tokens} tokens reached the maxTokensPerTask limit of ${config.maxTokensPerTask}`;
+  }
+  return null;
+}
+
+function addSpend(spend: Spend, bundle: DelegateBundle): Spend {
+  return {
+    tokens: spend.tokens + (bundle.tokens?.total ?? 0),
+    cost: spend.cost + (bundle.cost ?? 0),
+    attempts: spend.attempts + 1,
   };
 }
 
@@ -280,9 +312,16 @@ export async function delegateTask(input: DelegateTaskInput, config: DelegateCon
     verify: input.verify,
     attempt,
   });
+  let spend = addSpend({ tokens: 0, cost: 0, attempts: 0 }, bundle);
   let diffHashes: string[] = bundle.stopReason === null ? [hashDiff(bundle.diffTruncated)] : [];
 
   for (;;) {
+    const overBudget = budgetExceeded(spend, config);
+    if (overBudget) {
+      bundle = { ...bundle, spend, stopReason: "budget_exceeded", warnings: [...bundle.warnings, overBudget] };
+      return bundle;
+    }
+
     if (bundle.stopReason === "timeout" && modelIndex + 1 < modelChain.length) {
       modelIndex += 1;
       attempt += 1;
@@ -295,6 +334,7 @@ export async function delegateTask(input: DelegateTaskInput, config: DelegateCon
         verify: input.verify,
         attempt,
       });
+      spend = addSpend(spend, bundle);
       diffHashes = bundle.stopReason === null ? [hashDiff(bundle.diffTruncated)] : [];
       continue;
     }
@@ -311,6 +351,7 @@ export async function delegateTask(input: DelegateTaskInput, config: DelegateCon
         verify: input.verify,
         attempt,
       });
+      spend = addSpend(spend, bundle);
 
       const hash = hashDiff(bundle.diffTruncated);
       if (bundle.stopReason === null) {
@@ -330,7 +371,7 @@ export async function delegateTask(input: DelegateTaskInput, config: DelegateCon
   if (bundle.stopReason === null && attempt >= maxAttempts) {
     bundle = { ...bundle, stopReason: "max_attempts" };
   }
-  return bundle;
+  return { ...bundle, spend };
 }
 
 export async function delegateContinue(input: DelegateContinueInput, config: DelegateConfig): Promise<DelegateBundle> {
