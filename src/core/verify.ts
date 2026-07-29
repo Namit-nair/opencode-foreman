@@ -13,6 +13,7 @@ export function runVerify(
   command: string | undefined,
   timeoutMs: number,
   tailLines: number,
+  source: VerifyResult["source"] = "explicit",
 ): Promise<VerifyResult> {
   if (!command) {
     return Promise.resolve({ ran: false, exitCode: null, outputTail: "", timedOut: false });
@@ -30,6 +31,7 @@ export function runVerify(
         resolve({
           ran: true,
           command,
+          source,
           exitCode,
           outputTail: tail,
           timedOut,

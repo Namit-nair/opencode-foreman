@@ -5,6 +5,7 @@ import { checkDirAllowed, ensureGuardrails } from "./guardrails.js";
 import { ensureRepo, snapshot, diffText, diffNameStatus, diffNumstat, diffFileStats, revertToSnapshot, type Snapshot } from "./git.js";
 import { runOpenCode } from "./runner.js";
 import { runVerify } from "./verify.js";
+import { inferVerifyCommand } from "./detect.js";
 import { buildBundle } from "./bundle.js";
 import { getSessionDefaults, listFreeModels, buildFallbackChain } from "./models.js";
 import type { DelegateConfig, DelegateBundle } from "./types.js";
@@ -83,6 +84,20 @@ function composeMessage(task: string, context?: string): string {
 }
 
 const EMPTY_DIFF_STATS = { filesChanged: 0, additions: 0, deletions: 0 };
+
+interface ResolvedVerify {
+  command?: string;
+  source: "explicit" | "config" | "inferred";
+}
+
+/** Precedence: per-call command > configured default > inferred from the project (if autoVerify). */
+function resolveVerifyCommand(dir: string, callVerify: string | undefined, config: DelegateConfig): ResolvedVerify {
+  if (callVerify) return { command: callVerify, source: "explicit" };
+  if (config.verify) return { command: config.verify, source: "config" };
+  if (!config.autoVerify) return { command: undefined, source: "explicit" };
+  const inferred = inferVerifyCommand(dir);
+  return inferred ? { command: inferred.command, source: "inferred" } : { command: undefined, source: "explicit" };
+}
 
 function deniedBundle(reason: string): DelegateBundle {
   return {
@@ -190,7 +205,14 @@ async function runOnce(params: {
   const fileStats = diffFileStats(dir, before.commit, after.commit);
   const fullDiff = diffText(dir, before.commit, after.commit);
   const diffStats = diffNumstat(dir, before.commit, after.commit);
-  const verifyResult = await runVerify(dir, verify ?? config.verify, config.timeoutMs, VERIFY_TAIL_LINES);
+  const resolvedVerify = resolveVerifyCommand(dir, verify, config);
+  const verifyResult = await runVerify(
+    dir,
+    resolvedVerify.command,
+    config.timeoutMs,
+    VERIFY_TAIL_LINES,
+    resolvedVerify.source,
+  );
 
   let stopReason: DelegateBundle["stopReason"] = null;
   if (runResult.timedOut || runResult.noOutputTimedOut) stopReason = "timeout";

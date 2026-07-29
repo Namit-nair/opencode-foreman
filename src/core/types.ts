@@ -83,6 +83,8 @@ export interface ParsedRunResult {
 export interface VerifyResult {
   ran: boolean;
   command?: string;
+  /** Where the command came from — an inferred one is a best-effort guess, not a caller guarantee. */
+  source?: "explicit" | "config" | "inferred";
   exitCode: number | null;
   outputTail: string;
   timedOut: boolean;
@@ -124,6 +126,8 @@ export interface DelegateConfig {
   maxModelFallbacks: number;
   diffTruncateLines: number;
   verify?: string;
+  /** When no verify command is supplied, infer one from the project layout (test/build only). */
+  autoVerify: boolean;
   denyList: string[];
   allowedRoot?: string;
   defaultAgent: string;

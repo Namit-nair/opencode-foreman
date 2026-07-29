@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { loadConfig, saveUserConfig } from "./core/config.js";
 import { listFreeModels, listModels, listAgents, setSessionDefaults, getSessionDefaults } from "./core/models.js";
 import { delegateTask, delegateContinue, delegateRevert, loadCheckpoints } from "./core/delegate.js";
+import { inferVerifyCommand } from "./core/detect.js";
 
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
@@ -20,6 +21,7 @@ program
   .argument("<task...>", "task description")
   .option("--dir <dir>", "target directory", process.cwd())
   .option("--verify <cmd>", "verification command (e.g. \"npm test\")")
+  .option("--no-auto-verify", "do not infer a verify command when none is given")
   .option("--context <text>", "supporting background for the worker (file paths, snippets, constraints)")
   .option("--model <id>", "model id, e.g. opencode/deepseek-v4-flash-free")
   .option("--agent <name>", "agent to use (default: build)")
@@ -28,7 +30,7 @@ program
   .option("--max-attempts <n>", "enable internal auto-retry up to n attempts", (v) => parseInt(v, 10))
   .action(async (taskParts: string[], opts) => {
     const dir = resolve(opts.dir);
-    const config = loadConfig(dir);
+    const config = { ...loadConfig(dir), autoVerify: opts.autoVerify !== false };
     const bundle = await delegateTask(
       {
         task: taskParts.join(" "),
@@ -103,6 +105,16 @@ program
     const result = delegateRevert(dir, { sessionId: opts.session, checkpointRef: opts.checkpoint });
     printJson(result);
     process.exitCode = result.ok ? 0 : 1;
+  });
+
+program
+  .command("detect")
+  .description("show the verify command that would be inferred for a directory")
+  .option("--dir <dir>", "target directory", process.cwd())
+  .action((opts) => {
+    const dir = resolve(opts.dir);
+    const detected = inferVerifyCommand(dir);
+    printJson(detected ? { dir, ...detected } : { dir, detected: false, note: "no verify command could be inferred" });
   });
 
 program

@@ -98,6 +98,11 @@ export function buildBundle(input: BuildBundleInput): DelegateBundle {
     );
   }
   if (verify.timedOut) warnings.push("verify command timed out");
+  if (verify.ran && verify.source === "inferred") {
+    warnings.push(
+      `no verify command was supplied, so "${verify.command}" was inferred from the project layout — a pass here means that command succeeded, not necessarily that the task is done; supply an explicit verify for a real gate`,
+    );
+  }
 
   const tamperedFiles = changedFiles.filter((f) => TAMPER_FILENAMES.has(basename(f.path).toLowerCase()));
   if (tamperedFiles.length > 0) {

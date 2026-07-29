@@ -42,6 +42,10 @@ const DEFAULT_CONFIG: DelegateConfig = {
   maxAttempts: 3,
   maxModelFallbacks: 2,
   diffTruncateLines: 200,
+  // The whole point of the tool is that results are checked against something real. A caller who
+  // forgets `verify` otherwise gets an unverified "done" — so fall back to the project's own test
+  // command when we can identify one, and report honestly (verify.source) that we guessed.
+  autoVerify: true,
   denyList: DEFAULT_DENY_LIST,
   defaultAgent: "build",
   // High reasoning effort by default for every delegated task: first-try success is unlikely for a
