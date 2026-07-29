@@ -6,6 +6,7 @@ import { listFreeModels, listModels, listAgents, setSessionDefaults, getSessionD
 import { delegateTask, delegateContinue, delegateRevert, loadCheckpoints } from "./core/delegate.js";
 import { inferVerifyCommand } from "./core/detect.js";
 import { readHistory, summarizeHistory } from "./core/history.js";
+import { runDoctor } from "./core/doctor.js";
 
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
@@ -106,6 +107,17 @@ program
     const result = delegateRevert(dir, { sessionId: opts.session, checkpointRef: opts.checkpoint });
     printJson(result);
     process.exitCode = result.ok ? 0 : 1;
+  });
+
+program
+  .command("doctor")
+  .description("check that everything opencode-foreman depends on is present and configured")
+  .option("--dir <dir>", "target directory", process.cwd())
+  .action((opts) => {
+    const dir = resolve(opts.dir);
+    const report = runDoctor(dir, loadConfig(dir));
+    printJson(report);
+    process.exitCode = report.ok ? 0 : 1;
   });
 
 program
