@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkDirAllowed, ensureGuardrails } from "./guardrails.js";
+import { checkDirAllowed, ensureGuardrails, scrubSecrets } from "./guardrails.js";
 import { ensureRepo, snapshot, diffText, diffNameStatus, diffNumstat, diffFileStats, revertToSnapshot, type Snapshot } from "./git.js";
 import { runOpenCode } from "./runner.js";
 import { runVerify } from "./verify.js";
 import { inferVerifyCommand } from "./detect.js";
 import { buildBundle } from "./bundle.js";
 import { getSessionDefaults, listFreeModels, buildFallbackChain } from "./models.js";
+import { bundleToRecord, recordRun } from "./history.js";
 import type { DelegateConfig, DelegateBundle } from "./types.js";
 
 const VERIFY_TAIL_LINES = 60;
@@ -177,6 +178,7 @@ async function runOnce(params: {
   attempt: number;
 }): Promise<DelegateBundle> {
   const { dir, config, message, target, sessionId, verify, title, attempt } = params;
+  const startedAt = Date.now();
 
   ensureRepo(dir);
   ensureGuardrails(dir, config.denyList);
@@ -219,7 +221,7 @@ async function runOnce(params: {
   else if (verifyResult.ran && verifyResult.exitCode === 0) stopReason = "verify_passed";
   else if (!verifyResult.ran) stopReason = "no_verify_ran";
 
-  return buildBundle({
+  const bundle = buildBundle({
     dir,
     runResult: { ...runResult, sessionId: effectiveSessionId },
     verify: verifyResult,
@@ -234,6 +236,10 @@ async function runOnce(params: {
     diffTruncateLines: config.diffTruncateLines,
     knownSecrets: [process.env.OPENROUTER_API_KEY, process.env.CONTEXT7_API_KEY],
   });
+
+  const recordedTask = scrubSecrets(message, [process.env.OPENROUTER_API_KEY, process.env.CONTEXT7_API_KEY]);
+  recordRun(dir, bundleToRecord(bundle, { task: recordedTask, durationMs: Date.now() - startedAt }));
+  return bundle;
 }
 
 /**

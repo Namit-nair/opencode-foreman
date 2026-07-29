@@ -5,6 +5,7 @@ import { loadConfig, saveUserConfig } from "./core/config.js";
 import { listFreeModels, listModels, listAgents, setSessionDefaults, getSessionDefaults } from "./core/models.js";
 import { delegateTask, delegateContinue, delegateRevert, loadCheckpoints } from "./core/delegate.js";
 import { inferVerifyCommand } from "./core/detect.js";
+import { readHistory, summarizeHistory } from "./core/history.js";
 
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
@@ -105,6 +106,22 @@ program
     const result = delegateRevert(dir, { sessionId: opts.session, checkpointRef: opts.checkpoint });
     printJson(result);
     process.exitCode = result.ok ? 0 : 1;
+  });
+
+program
+  .command("history")
+  .description("show recent delegated runs, with token and cost totals")
+  .option("--dir <dir>", "target directory", process.cwd())
+  .option("-n, --limit <n>", "number of recent runs to show", (v) => parseInt(v, 10), 10)
+  .option("--summary", "show only the aggregate summary")
+  .action((opts) => {
+    const dir = resolve(opts.dir);
+    const summary = summarizeHistory(dir);
+    if (opts.summary) {
+      printJson(summary);
+      return;
+    }
+    printJson({ summary, recent: readHistory(dir, opts.limit) });
   });
 
 program
