@@ -118,6 +118,7 @@ export interface DelegateBundle {
     | "model_error"
     | "needs_model_choice"
     | "denied_dir"
+    | "locked"
     | null;
   warnings: string[];
 }

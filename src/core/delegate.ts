@@ -9,6 +9,7 @@ import { inferVerifyCommand } from "./detect.js";
 import { buildBundle } from "./bundle.js";
 import { getSessionDefaults, listFreeModels, buildFallbackChain } from "./models.js";
 import { bundleToRecord, recordRun } from "./history.js";
+import { withDirLock, LockBusyError, inspectLock } from "./lock.js";
 import type { DelegateConfig, DelegateBundle } from "./types.js";
 
 const VERIFY_TAIL_LINES = 60;
@@ -119,6 +120,13 @@ function deniedBundle(reason: string): DelegateBundle {
     spend: { tokens: 0, cost: 0, attempts: 0 },
     stopReason: "denied_dir",
     warnings: [reason],
+  };
+}
+
+function lockedBundle(reason: string): DelegateBundle {
+  return {
+    ...deniedBundle(reason),
+    stopReason: "locked",
   };
 }
 
@@ -290,6 +298,21 @@ export async function delegateTask(input: DelegateTaskInput, config: DelegateCon
   const target = resolveTarget(input.dir, config, input);
   if (!target) return needsModelChoiceBundle(config);
 
+  try {
+    return await withDirLock(input.dir, input.title ?? input.task.slice(0, 80), config.timeoutMs, () =>
+      runDelegation(input, config, target),
+    );
+  } catch (err) {
+    if (err instanceof LockBusyError) return lockedBundle(err.message);
+    throw err;
+  }
+}
+
+async function runDelegation(
+  input: DelegateTaskInput,
+  config: DelegateConfig,
+  target: ResolvedTarget,
+): Promise<DelegateBundle> {
   // Consult config.maxAttempts (default 3) when the caller doesn't pass one, so the auto-retry loop
   // actually gives the model room to iterate by default — a config value set here was previously dead.
   // A caller can still pass maxAttempts: 1 to force a single Claude-driven run.
@@ -381,15 +404,22 @@ export async function delegateContinue(input: DelegateContinueInput, config: Del
   const target = resolveTarget(input.dir, config, input);
   if (!target) return needsModelChoiceBundle(config);
 
-  return runOnce({
-    dir: input.dir,
-    config,
-    message: input.message,
-    target,
-    sessionId: input.sessionId,
-    verify: input.verify,
-    attempt: 1,
-  });
+  try {
+    return await withDirLock(input.dir, `continue ${input.sessionId}`, config.timeoutMs, () =>
+      runOnce({
+        dir: input.dir,
+        config,
+        message: input.message,
+        target,
+        sessionId: input.sessionId,
+        verify: input.verify,
+        attempt: 1,
+      }),
+    );
+  } catch (err) {
+    if (err instanceof LockBusyError) return lockedBundle(err.message);
+    throw err;
+  }
 }
 
 export interface RevertResult {
@@ -399,6 +429,17 @@ export interface RevertResult {
 }
 
 export function delegateRevert(dir: string, target: { sessionId?: string; checkpointRef?: string }): RevertResult {
+  // Reverting while a delegation is mid-flight would roll back files the active run is still
+  // writing, leaving a tree that matches neither the checkpoint nor the run's intent.
+  const holder = inspectLock(dir);
+  if (holder) {
+    return {
+      ok: false,
+      revertedTo: "",
+      message: `refusing to revert while a run is active in this directory (pid ${holder.pid}, task: ${holder.label})`,
+    };
+  }
+
   let targetCommit: string | undefined = target.checkpointRef;
   if (!targetCommit && target.sessionId) {
     const store = loadCheckpoints(dir);
