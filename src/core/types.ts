@@ -93,6 +93,7 @@ export interface DelegateBundle {
   ok: boolean;
   summary: string | null;
   changedFiles: string[];
+  fileStats: FileChangeSummary[];
   diffStats: DiffStats;
   verify: VerifyResult | null;
   diffTruncated: string;
@@ -144,4 +145,12 @@ export interface DiffStats {
   filesChanged: number;
   additions: number;
   deletions: number;
+}
+
+export interface FileChangeSummary {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
 }

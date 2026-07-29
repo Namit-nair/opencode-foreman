@@ -102,6 +102,45 @@ export function diffNameStatus(dir: string, fromCommit: string, toCommit: string
     });
 }
 
+export interface FileDiffStat {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+/**
+ * Per-file +/- counts joined with the name-status letter, so a bundle can show *where* the churn
+ * landed without the caller having to pull the whole diff. Same ground-truth source as diffNumstat
+ * — git, not the agent's self-report.
+ */
+export function diffFileStats(dir: string, fromCommit: string, toCommit: string): FileDiffStat[] {
+  const statusByPath = new Map<string, string>();
+  for (const entry of diffNameStatus(dir, fromCommit, toCommit)) {
+    statusByPath.set(entry.path, entry.status);
+  }
+
+  const res = runGit(dir, ["diff", "--numstat", fromCommit, toCommit]);
+  const stats: FileDiffStat[] = [];
+  for (const line of res.stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const [add, del, ...pathParts] = trimmed.split("\t");
+    const path = pathParts.join("\t");
+    if (!path) continue;
+    const binary = add === "-" || del === "-";
+    stats.push({
+      path,
+      status: statusByPath.get(path) ?? "M",
+      additions: binary ? 0 : Number.parseInt(add ?? "0", 10) || 0,
+      deletions: binary ? 0 : Number.parseInt(del ?? "0", 10) || 0,
+      binary,
+    });
+  }
+  return stats.sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions));
+}
+
 /** Objective +/- line counts per file, independent of anything the agent claims about its own work. */
 export function diffNumstat(dir: string, fromCommit: string, toCommit: string): { filesChanged: number; additions: number; deletions: number } {
   const res = runGit(dir, ["diff", "--numstat", fromCommit, toCommit]);

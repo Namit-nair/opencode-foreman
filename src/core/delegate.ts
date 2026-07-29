@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkDirAllowed, ensureGuardrails } from "./guardrails.js";
-import { ensureRepo, snapshot, diffText, diffNameStatus, diffNumstat, revertToSnapshot, type Snapshot } from "./git.js";
+import { ensureRepo, snapshot, diffText, diffNameStatus, diffNumstat, diffFileStats, revertToSnapshot, type Snapshot } from "./git.js";
 import { runOpenCode } from "./runner.js";
 import { runVerify } from "./verify.js";
 import { buildBundle } from "./bundle.js";
@@ -90,6 +90,7 @@ function deniedBundle(reason: string): DelegateBundle {
     ok: false,
     summary: null,
     changedFiles: [],
+    fileStats: [],
     diffStats: EMPTY_DIFF_STATS,
     verify: null,
     diffTruncated: "",
@@ -115,6 +116,7 @@ function needsModelChoiceBundle(config: DelegateConfig): DelegateBundle {
     ok: false,
     summary: msg,
     changedFiles: [],
+    fileStats: [],
     diffStats: EMPTY_DIFF_STATS,
     verify: null,
     diffTruncated: "",
@@ -185,6 +187,7 @@ async function runOnce(params: {
   if (effectiveSessionId) recordCheckpoint(dir, effectiveSessionId, before, after);
 
   const changedFiles = diffNameStatus(dir, before.commit, after.commit);
+  const fileStats = diffFileStats(dir, before.commit, after.commit);
   const fullDiff = diffText(dir, before.commit, after.commit);
   const diffStats = diffNumstat(dir, before.commit, after.commit);
   const verifyResult = await runVerify(dir, verify ?? config.verify, config.timeoutMs, VERIFY_TAIL_LINES);
@@ -199,6 +202,7 @@ async function runOnce(params: {
     runResult: { ...runResult, sessionId: effectiveSessionId },
     verify: verifyResult,
     changedFiles,
+    fileStats,
     diffStats,
     fullDiff,
     attempt,

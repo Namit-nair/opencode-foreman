@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { scrubSecrets } from "./guardrails.js";
-import type { ChangedFile } from "./git.js";
+import type { ChangedFile, FileDiffStat } from "./git.js";
 import type { DelegateBundle, DiffStats, ParsedRunResult, TokenUsage, VerifyResult } from "./types.js";
 
 const WRITE_LIKE_TOOLS = new Set(["write", "edit", "patch", "multiedit"]);
@@ -27,6 +27,7 @@ export interface BuildBundleInput {
   runResult: ParsedRunResult;
   verify: VerifyResult;
   changedFiles: ChangedFile[];
+  fileStats: FileDiffStat[];
   diffStats: DiffStats;
   fullDiff: string;
   attempt: number;
@@ -82,7 +83,7 @@ function aggregateUsage(raw: ParsedRunResult["raw"]): { tokens: TokenUsage | nul
 }
 
 export function buildBundle(input: BuildBundleInput): DelegateBundle {
-  const { runResult, verify, changedFiles, diffStats, attempt, model, agent, stopReason, diffTruncateLines } = input;
+  const { runResult, verify, changedFiles, fileStats, diffStats, attempt, model, agent, stopReason, diffTruncateLines } = input;
 
   const warnings: string[] = [];
   if (runResult.timedOut) warnings.push(`run timed out and was killed`);
@@ -123,6 +124,7 @@ export function buildBundle(input: BuildBundleInput): DelegateBundle {
     ok,
     summary: scrubbedSummary,
     changedFiles: changedFiles.map((f) => `${f.status} ${f.path}`),
+    fileStats,
     diffStats,
     verify: { ...verify, outputTail: scrubbedVerifyTail },
     diffTruncated: truncate(scrubbedDiff, diffTruncateLines),
