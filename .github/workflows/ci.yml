@@ -7,9 +7,11 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node-version: [18.x, 20.x, 22.x]
     steps:
       - uses: actions/checkout@v4
@@ -17,4 +19,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm install
+      - run: npm run typecheck
+      - name: Configure git identity for checkpoint tests
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+      - run: npm test
       - run: npm run build
