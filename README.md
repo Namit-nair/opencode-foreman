@@ -80,16 +80,35 @@ pass/fail comes from actually running your verify command.
   model (this happens for real) is killed and the run is transparently retried on the next free model,
   bounded by `maxModelFallbacks`, before ever reporting failure. `opencode/deepseek-v4-flash-free`
   is the recommended default for general dev/file-editing work and sits first in the fallback chain.
-- **Objective diff stats and token/cost usage** in every bundle (`diffStats`, `tokens`, `cost`) —
-  the files-changed/+/- counts come straight from `git diff --numstat`, independent of anything the
-  agent says about its own work.
+- **Objective diff stats and token/cost usage** in every bundle (`diffStats`, `fileStats`, `tokens`,
+  `cost`) — the files-changed/+/- counts come straight from `git diff --numstat`, independent of
+  anything the agent says about its own work. `fileStats` breaks the churn down per file, sorted by
+  size, so a multi-file result can be triaged without pulling the whole diff.
+- **Verify command inference** — if you don't pass one, the project's own test command is detected
+  (npm/pnpm/yarn/bun scripts, `pytest`, `cargo test`, `go test`, maven, gradle, `make test`) so a run
+  still gets checked against something real. It returns *nothing* rather than a wrong guess, and a
+  pass from an inferred command is flagged as such (`verify.source`) so it's never mistaken for a
+  gate you defined.
+- **Run history and cost accounting** — every run is appended to `.opencode-foreman/runs.jsonl` with
+  its model, outcome, diff stats, tokens, cost and duration. `history` aggregates totals per model and
+  per stop reason, which surfaces a model that keeps timing out or burning tokens without landing changes.
+- **Per-delegation budget ceilings** — `maxCostUsd` and `maxTokensPerTask` bound the *cumulative*
+  spend of a delegation, checked before committing to another attempt. Retries compound
+  (`maxAttempts` × `maxModelFallbacks`), and `bundle.spend` reports the running total.
+- **One delegation per directory at a time** — an advisory lock stops two runs interleaving their
+  git checkpoints, which would make each diff against the other's writes. Locks held by a dead
+  process are reclaimed automatically; `revert` refuses to run while a delegation is active.
+- **`doctor` preflight** — checks the OpenCode binary, git, model discovery, the chosen model and the
+  verify command up front, with a concrete fix for each, instead of surfacing a missing dependency
+  later as an empty diff or a hung run.
 - **Tooling-tamper warning** — flags (doesn't block) if a run's diff touches `package.json` scripts,
   lockfiles, `.npmrc`, or similar before your verify command executes them via shell.
 - **Secret scrubbing** — known API key shapes and any explicitly-known secret values are redacted
   from everything handed back to Claude.
-- **Built to never run unless you ask** — every MCP tool description explicitly instructs Claude
-  not to call it autonomously, and pairs with an `ask`-mode permission rule (see below) that forces
-  an approval prompt on every single call regardless of what Claude decides.
+- **Built to never run unless you ask, on three independent layers** — every MCP tool carries an
+  invocation gate naming both what counts as an explicit request and the rationalisations that
+  don't; slash-command prompts make invocation explicit *by construction*; and an `ask`-mode
+  permission rule (see below) forces an approval prompt regardless of what Claude decides.
 - Cross-platform: Windows, WSL, macOS, Linux.
 
 ## Prerequisites
@@ -120,6 +139,10 @@ opencode-foreman run "<task>" --dir <dir> [--verify "npm test"] [--context "..."
 opencode-foreman continue "<message>" --session <id> --dir <dir> [--model <id>]
 opencode-foreman status --session <id> --dir <dir>
 opencode-foreman revert --dir <dir> [--session <id> | --checkpoint <commit>]
+
+opencode-foreman doctor  --dir <dir>            # check everything delegation depends on
+opencode-foreman detect  --dir <dir>            # show the verify command that would be inferred
+opencode-foreman history --dir <dir> [-n 10] [--summary]
 ```
 
 Every command prints a JSON result and exits non-zero on failure — easy to script or pipe.
@@ -145,7 +168,21 @@ Or by hand, in your MCP client config:
 ```
 
 **Tools:** `list_models`, `list_agents`, `set_session_defaults`, `get_session_defaults`,
-`delegate_task`, `delegate_continue`, `delegate_status`, `delegate_revert`, `fetch_full_diff`.
+`delegate_task`, `delegate_continue`, `delegate_status`, `delegate_revert`, `fetch_full_diff`,
+`foreman_doctor`, `detect_verify`, `delegate_history`.
+
+**Slash commands.** The server also exposes MCP prompts, which appear in Claude Code as
+`/mcp__opencode-foreman__<name>`:
+
+| Command | What it does |
+|---|---|
+| `delegate` | hands a task over, with the verify command and the review discipline already in the message |
+| `review-delegation` | audits a finished run as a reviewer rather than a summariser, ending in keep / continue / revert |
+| `foreman-setup` | runs `doctor`, then picks a default model for the directory |
+
+These are the recommended entry point, and they're the cleanest answer to "how do I make sure this
+only runs when I want it to": you typed the command, so the explicit request *is* the invocation —
+no inference required.
 
 If no model has been chosen yet for a directory, `delegate_task` returns a prompt listing available
 free models instead of running — call `set_session_defaults` once, and every later call in that
@@ -179,6 +216,9 @@ session defaults → per-call overrides.
 | `preferredModels` | ordered list suggested first when choosing a model, and the head of the fallback chain (default: `["opencode/deepseek-v4-flash-free"]`) |
 | `diffTruncateLines` | how much diff to inline before truncating (full diff always fetchable) |
 | `verify` | default verification command |
+| `autoVerify` | infer the project's own test command when no `verify` is given (default: `true`) |
+| `maxCostUsd` | stop retrying once one delegation has cumulatively cost this much (default: `0` = unlimited) |
+| `maxTokensPerTask` | stop retrying once one delegation has cumulatively used this many tokens (default: `0` = unlimited) |
 | `denyList` | extra bash patterns to deny, on top of the built-in list |
 | `allowedRoot` | confine all `dir` arguments to this root |
 | `defaultAgent` | agent to use when none is set (default: `build`) |
@@ -197,11 +237,32 @@ session defaults → per-call overrides.
   redacted from everything returned to Claude.
 - A wall-clock timeout and a no-output watchdog kill hung runs; the opt-in auto-retry loop detects
   no-progress and oscillating diffs and stops instead of looping forever.
+- One delegation per directory at a time, so concurrent runs can't interleave their checkpoints and
+  leave a tree that matches neither. A lock whose owner has died is reclaimed rather than wedging
+  the directory.
+- `bundle.warnings` is where the tool tells you its own evidence is weak — an inferred rather than
+  supplied verify command, a run that edited the tooling verify executes, a completed write the
+  diff can't see. Worth reading before trusting `ok: true`.
+
+## Development
+
+```bash
+npm install
+npm run typecheck   # types, including the test files
+npm test            # node:test, no extra test dependencies
+npm run build
+```
+
+The test suite is weighted toward the logic the safety claims rest on — that a checkpoint captures
+untracked files without moving `HEAD`, that `revert` deletes files created after the checkpoint and
+restores ones deleted after it, that `allowedRoot` rejects a sibling directory sharing a name
+prefix, that the deny list merges into an existing `opencode.json` without clobbering it, and that
+a claimed write with an empty diff raises a warning. CI runs it on Linux, macOS and Windows.
 
 ## Contributing
 
-Issues and PRs welcome — this is an MVP, and there's plenty of room to grow (cost/token accounting,
-parallel delegations, richer diff summarization, more free-model providers).
+Issues and PRs welcome. Still open: parallel delegations across separate directories, streaming
+progress from a run in flight, and more free-model providers.
 
 ## License
 
