@@ -5,6 +5,10 @@ import { z } from "zod";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import { loadConfig } from "./core/config.js";
+import { INVOCATION_GATE, SERVER_INSTRUCTIONS } from "./core/guidance.js";
+import { runDoctor } from "./core/doctor.js";
+import { readHistory, summarizeHistory } from "./core/history.js";
+import { inferVerifyCommand } from "./core/detect.js";
 import { listFreeModels, listModels, listAgents, setSessionDefaults, getSessionDefaults } from "./core/models.js";
 import { delegateTask, delegateContinue, delegateRevert, loadCheckpoints } from "./core/delegate.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -22,16 +26,12 @@ async function safe(fn: () => Promise<CallToolResult> | CallToolResult): Promise
   }
 }
 
-const server = new McpServer({ name: "opencode-foreman", version: "0.1.0" });
+const server = new McpServer(
+  { name: "opencode-foreman", version: "0.1.0" },
+  { instructions: SERVER_INSTRUCTIONS },
+);
 
-// Prepended to every tool description below. This is the model-judgment layer of the
-// no-autonomous-use guarantee — the hard enforcement is the permission gate the user configures
-// in their own settings.json (`"ask": ["mcp__opencode-foreman__*"]`), which forces an approval
-// prompt on every call regardless of what Claude decides. This text is the belt to that gate's
-// suspenders: it tells the calling model not to even attempt it unprompted — but a single go-ahead
-// covers the rest of that chat, so it shouldn't re-confirm before every individual call either.
-const ONLY_ON_REQUEST =
-  "ONLY call this when the user has explicitly asked, earlier in this same chat, to delegate/offload work to opencode-foreman (or an equivalent free-model coding tool). That go-ahead covers the rest of the chat — do not re-ask or re-confirm before each individual call once it's been given. Never call it autonomously, speculatively, or just to save your own tokens in a chat where it hasn't been asked for at all. ";
+const ONLY_ON_REQUEST = INVOCATION_GATE;
 
 server.registerTool(
   "list_models",
@@ -188,6 +188,58 @@ server.registerTool(
       }
       if (!existsSync(abs)) return textResult("Error: file not found", true);
       return textResult(readFileSync(abs, "utf8"));
+    }),
+);
+
+server.registerTool(
+  "foreman_doctor",
+  {
+    title: "Check the delegation environment",
+    description: ONLY_ON_REQUEST +
+      "Verifies everything delegation depends on: the opencode binary, git, discoverable free models, whether a model has been chosen for this directory, and whether a verify command exists. Run this first if a delegate call fails in a way that looks like a tool bug — it usually isn't one. Returns ok/warn/fail per check with a concrete fix.",
+    inputSchema: { dir: z.string().describe("target project directory") },
+  },
+  async ({ dir }) =>
+    safe(() => {
+      const abs = resolve(dir);
+      const report = runDoctor(abs, loadConfig(abs));
+      return textResult(report, !report.ok);
+    }),
+);
+
+server.registerTool(
+  "detect_verify",
+  {
+    title: "Infer this project's verify command",
+    description: ONLY_ON_REQUEST +
+      "Reports the verify command that would be inferred for a directory (npm/pnpm/yarn/bun test, pytest, cargo, go, maven, gradle, make). Useful for confirming what a delegated run will actually be checked against before starting one.",
+    inputSchema: { dir: z.string() },
+  },
+  async ({ dir }) =>
+    safe(() => {
+      const abs = resolve(dir);
+      const detected = inferVerifyCommand(abs);
+      return textResult(detected ?? { detected: false, note: "no verify command could be inferred; supply one explicitly" });
+    }),
+);
+
+server.registerTool(
+  "delegate_history",
+  {
+    title: "Show past delegated runs and their cost",
+    description: ONLY_ON_REQUEST +
+      "Returns recent delegated runs in this directory plus aggregate totals (tokens, cost, files changed, outcomes) broken down per model and per stop reason. Use it to answer what has already been delegated here, what it cost, and whether a particular model keeps failing.",
+    inputSchema: {
+      dir: z.string(),
+      limit: z.number().int().positive().optional().describe("how many recent runs to return (default 10)"),
+      summaryOnly: z.boolean().optional(),
+    },
+  },
+  async ({ dir, limit, summaryOnly }) =>
+    safe(() => {
+      const abs = resolve(dir);
+      const summary = summarizeHistory(abs);
+      return textResult(summaryOnly ? summary : { summary, recent: readHistory(abs, limit ?? 10) });
     }),
 );
 
