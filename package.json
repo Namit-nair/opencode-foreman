@@ -32,9 +32,10 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "dev:cli": "tsx src/cli.ts",
-    "dev:mcp": "tsx src/mcp.ts"
+    "dev:mcp": "tsx src/mcp.ts",
+    "test": "node --import tsx --test test/*.test.ts"
   },
   "engines": {
     "node": ">=18"
