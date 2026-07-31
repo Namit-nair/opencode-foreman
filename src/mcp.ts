@@ -243,5 +243,102 @@ server.registerTool(
     }),
 );
 
+/**
+ * Prompts surface as slash commands (`/mcp__opencode-foreman__delegate`). This is the one entry
+ * point where the invocation gate is satisfied structurally rather than by model judgment: the user
+ * typed the command, so the explicit request is the invocation. It also makes the good path the
+ * easy path — a slash command that already carries the verify command and the review discipline,
+ * rather than the user having to describe the whole workflow in prose.
+ */
+server.registerPrompt(
+  "delegate",
+  {
+    title: "Delegate a coding task to a free model",
+    description: "Hand an implementation task to OpenCode via opencode-foreman, then review the result against the diff and verify output.",
+    argsSchema: {
+      task: z.string().describe("what needs to be built or fixed"),
+      dir: z.string().optional().describe("target project directory (defaults to the current working directory)"),
+      verify: z.string().optional().describe("command that proves it works, e.g. \"npm test\""),
+    },
+  },
+  ({ task, dir, verify }) => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text: [
+            `Delegate this task to opencode-foreman rather than implementing it yourself:`,
+            "",
+            task,
+            "",
+            `Target directory: ${dir ?? "the current project directory"}.`,
+            verify
+              ? `Verify with: ${verify}`
+              : "If no verify command is configured, call detect_verify first and use what it finds — a delegated run that isn't checked against anything is not finished.",
+            "",
+            "Act as the foreman: write a precise specification of what should be true when the task is done, but leave the implementation approach to the worker.",
+            "When the bundle comes back, review it properly before reporting success — read the diff, check the verify exit code, and read every entry in warnings. The summary field is the worker's own account of itself and can be wrong; the diff and the verify result are the evidence.",
+            "If it isn't right, use delegate_continue with a specific correction rather than restating the whole task.",
+          ].join("\n"),
+        },
+      },
+    ],
+  }),
+);
+
+server.registerPrompt(
+  "review-delegation",
+  {
+    title: "Review the last delegated result",
+    description: "Audit a delegated run critically against the git diff and verify output before accepting it.",
+    argsSchema: { dir: z.string().optional().describe("target project directory") },
+  },
+  ({ dir }) => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text: [
+            `Review the most recent delegated run in ${dir ?? "the current project directory"} and tell me whether to keep it.`,
+            "",
+            "Use delegate_history to see what ran, and fetch_full_diff if the truncated diff in the bundle isn't enough to judge.",
+            "Assess it as a reviewer, not as a summariser: does the change actually do what was asked, does it do anything that wasn't asked, and did the verify command genuinely exercise it?",
+            "Call out scope creep, unrelated edits, weakened or deleted tests, and anything touching build or dependency configuration.",
+            "End with a clear recommendation: keep it, continue it with a specific correction, or revert it.",
+          ].join("\n"),
+        },
+      },
+    ],
+  }),
+);
+
+server.registerPrompt(
+  "foreman-setup",
+  {
+    title: "Set up delegation for this project",
+    description: "Run the environment check and pick a default model for this directory.",
+    argsSchema: { dir: z.string().optional().describe("target project directory") },
+  },
+  ({ dir }) => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text: [
+            `Set up opencode-foreman for ${dir ?? "the current project directory"}.`,
+            "",
+            "Run foreman_doctor and report anything that failed or warned, with the fix.",
+            "If no model has been chosen for this directory, call list_models, recommend one, and set it with set_session_defaults once I confirm.",
+            "Then tell me what verify command delegated runs will be checked against here.",
+          ].join("\n"),
+        },
+      },
+    ],
+  }),
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
