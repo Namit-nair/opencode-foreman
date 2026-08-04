@@ -120,13 +120,14 @@ pass/fail comes from actually running your verify command.
 
 ## Install
 
+Published on npm — no cloning or building required:
+
 ```bash
-git clone https://github.com/Namit-nair/opencode-foreman.git
-cd opencode-foreman
-npm install
-npm run build
-npm link   # puts `opencode-foreman` and `opencode-foreman-mcp` on PATH
+npm install -g opencode-foreman   # puts `opencode-foreman` and `opencode-foreman-mcp` on PATH
 ```
+
+Or skip the global install and let `npx` fetch it on demand (see [MCP server](#mcp-server) below) —
+nothing persists on disk beyond npm's own cache.
 
 ## CLI
 
@@ -149,13 +150,28 @@ Every command prints a JSON result and exits non-zero on failure — easy to scr
 
 ## MCP server
 
-Register it once, globally, so it's available across every project:
+Register it once, globally, so it's available across every project. No install step needed —
+`npx` fetches the package from npm on first use and caches it after that:
 
 ```bash
-claude mcp add opencode-foreman -s user -- opencode-foreman-mcp
+claude mcp add opencode-foreman -s user -- npx -y --package opencode-foreman opencode-foreman-mcp
 ```
 
 Or by hand, in your MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "opencode-foreman": {
+      "command": "npx",
+      "args": ["-y", "--package", "opencode-foreman", "opencode-foreman-mcp"]
+    }
+  }
+}
+```
+
+If you did a global `npm install -g opencode-foreman` above, you can use the shorter form instead,
+which skips npx's version-resolution step:
 
 ```json
 {
@@ -246,7 +262,11 @@ session defaults → per-call overrides.
 
 ## Development
 
+Only needed if you're working on opencode-foreman itself — regular use doesn't require a clone.
+
 ```bash
+git clone https://github.com/Namit-nair/opencode-foreman.git
+cd opencode-foreman
 npm install
 npm run typecheck   # types, including the test files
 npm test            # node:test, no extra test dependencies
