@@ -1,6 +1,6 @@
 {
   "name": "opencode-foreman",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Let Claude plan and validate coding tasks while OpenCode CLI, driven by a free model, does the implementation. CLI + MCP server.",
   "type": "module",
   "license": "MIT",
