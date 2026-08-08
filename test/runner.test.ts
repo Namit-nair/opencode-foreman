@@ -13,7 +13,10 @@ const base = {
 
 test("always runs non-interactively with JSON output", () => {
   const args = buildRunArgs({ ...base });
-  assert.ok(args.includes("--auto"), "no TTY is attached, so permission prompts would hang forever");
+  assert.ok(
+    args.includes("--dangerously-skip-permissions"),
+    "no TTY is attached, so permission prompts would hang forever",
+  );
   assert.deepEqual(args.slice(0, 4), ["run", "do the thing", "--format", "json"]);
 });
 

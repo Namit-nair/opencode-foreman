@@ -8,11 +8,13 @@ export interface RunnerOptions extends RunTarget {
 }
 
 export function buildRunArgs(opts: RunnerOptions): string[] {
-  // --auto is unconditional, not a caller option: OpenCode has no non-interactive mode that
-  // doesn't require explicit permission-granting, and with no TTY attached an unanswered
-  // permission prompt would just hang forever (the same class of problem as the stdin hang
-  // below). Guardrails (deny list, doom_loop, external_directory) hold even under --auto.
-  const args: string[] = ["run", opts.message, "--format", "json", "--auto"];
+  // --dangerously-skip-permissions is unconditional, not a caller option: OpenCode has no
+  // non-interactive mode that doesn't require explicit permission-granting, and with no TTY
+  // attached an unanswered permission prompt would just hang forever (the same class of
+  // problem as the stdin hang below). Guardrails (deny list, doom_loop, external_directory)
+  // hold even with permission prompts skipped. (OpenCode CLI renamed this flag from --auto
+  // at some point; 1.17.10 only recognizes --dangerously-skip-permissions.)
+  const args: string[] = ["run", opts.message, "--format", "json", "--dangerously-skip-permissions"];
   if (opts.pure) args.push("--pure");
   if (opts.model) args.push("--model", opts.model);
   if (opts.agent) args.push("--agent", opts.agent);
@@ -56,7 +58,7 @@ export function runOpenCode(opts: RunnerOptions): Promise<ParsedRunResult> {
       windowsHide: true,
       // Explicitly close stdin: with it left as an unfed pipe (the default), OpenCode
       // appears to block waiting on it as soon as a permission/tool-call decision comes
-      // up, even under --auto — trivial no-tool-call prompts return instantly, but any
+      // up, even with permission prompts skipped — trivial no-tool-call prompts return instantly, but any
       // task requiring a real file write hangs indefinitely until stdin is closed.
       stdio: ["ignore", "pipe", "pipe"],
     });
