@@ -13,6 +13,7 @@
       "wget * | sh": "deny",
       "wget * | bash": "deny",
       "git push*": "deny",
+      "git push *": "allow",
       "git push --force*": "deny",
       "npm publish*": "deny",
       "yarn publish*": "deny",
