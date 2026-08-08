@@ -63,12 +63,12 @@ pass/fail comes from actually running your verify command.
 - **Git-checkpointed, one-command revert** — every delegated run is preceded by a snapshot; `revert`
   restores the directory exactly, including deleting files the agent newly created.
 - **Guardrails like a real foreman — enforce site safety, don't dictate method.** Hard limits that
-  hold even under `--auto`: a merged deny-list (`rm -rf`, `git push`, `npm publish`, `sudo`, ...) and
+  hold even under `--dangerously-skip-permissions`: a merged deny-list (`rm -rf`, `git push`, `npm publish`, `sudo`, ...) and
   `external_directory: deny` to confine the agent to the target directory. But `doom_loop` is set to
   `allow` — the worker is trusted to iterate its own way (retry, backtrack, rethink) rather than being
   hard-stopped mid-process; runaway iteration is bounded from the *outside* by the timeout, no-output
-  watchdog, and no-progress/oscillation detection. `--auto` itself is unconditional — OpenCode has no
-  non-interactive mode that skips permission granting, so it's always passed; the deny rules hold regardless.
+  watchdog, and no-progress/oscillation detection. `--dangerously-skip-permissions` itself is unconditional —
+  OpenCode has no non-interactive mode that skips permission granting otherwise, so it's always passed; the deny rules hold regardless.
 - **High reasoning by default, and room to think** — delegated runs use high reasoning effort
   (`defaultVariant`) unless a call dials it down, and the no-output watchdog is deliberately patient
   (minutes of true silence, not seconds) so a model that goes quiet *while reasoning* isn't killed
@@ -245,7 +245,7 @@ session defaults → per-call overrides.
 - Every delegated run is git-checkpointed first; `revert` restores the directory to that exact
   state in one command.
 - `opencode.json` in the target directory gets a merged-in deny list plus `external_directory: deny`
-  (confinement) — these hold even under `--auto`, since `--auto` only auto-approves rules that would
+  (confinement) — these hold even under `--dangerously-skip-permissions`, since it only auto-approves rules that would
   otherwise ask. `doom_loop` is left `allow` so the worker can iterate freely; runaway loops are
   caught by the outer timeout, no-output watchdog, and no-progress/oscillation detection instead.
 - Refuses to operate on filesystem/system roots or the bare home directory.

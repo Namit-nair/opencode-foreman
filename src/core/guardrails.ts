@@ -61,8 +61,8 @@ function normalizeBashRules(existing: OpenCodeJson["permission"]): PermissionRul
  * Ensures the target dir's opencode.json has our safety rules applied, merging
  * with (never clobbering) whatever the user already has there. New deny keys
  * are appended after any pre-existing rules so they win under OpenCode's
- * "last matching rule wins" semantics; --auto only auto-approves "ask", so
- * these "deny" entries hold even under --auto.
+ * "last matching rule wins" semantics; --dangerously-skip-permissions only skips
+ * "ask" prompts, so these "deny" entries hold even under it.
  *
  * Guardrail philosophy — like a real foreman: enforce SITE SAFETY, don't dictate
  * METHOD. So the dangerous-command deny-list and directory confinement
